@@ -233,6 +233,10 @@ class NarrationService {
     }
   }
 
+  /// Whether this phone keeps timings for [itemId], without reading them.
+  Future<bool> hasLocalOverlay(String itemId) async =>
+      _overlays.containsKey(itemId) || (await _file(itemId)).existsSync();
+
   /// The narration of [itemId], for read along. [fromServer] when it follows
   /// the book's audio as it is: BookOrbit's narration or read along, or an
   /// Audiobookshelf read along laid on the audiobook beside it. Otherwise the
@@ -808,10 +812,12 @@ class NarrationService {
   }
 
   /// Timings that say which sentence the book's audio is on: its narration,
-  /// or a read along EPUB laid on the audiobook beside it.
+  /// or a read along EPUB laid on the audiobook beside it. On BookOrbit
+  /// they are the reader's, saved here for when it can't be asked.
   Future<MediaOverlay?> sentenceTimings(ApiService? api, String itemId) async =>
-      await audioNarration(api, itemId) ??
-      (api is BookOrbitApiService ? await api.readAlongTimingsFor(itemId) : await readAlongBeside(itemId));
+      api is BookOrbitApiService
+          ? (await overlayFor(api, itemId))?.overlay
+          : await audioNarration(api, itemId) ?? await readAlongBeside(itemId);
 
   /// [itemId]'s details when its words can come from a narrated EPUB: one
   /// that is its audio, or one beside its audiobook. Asks the server, since

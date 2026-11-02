@@ -604,6 +604,10 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
     PlayerSettings.getTranscriptionEnabled().then((on) {
       if (mounted && on) setState(() => _transcriptionOn = true);
     });
+    // Transcription loads the read along color and the word or sentence
+    // choice when it starts; the settings sheet and narrated read along need
+    // them without it.
+    unawaited(LyricsService.instance.reloadDisplayPrefs());
   }
 
   // Volume-key turns are ignored while auto scroll runs: the blind is already
@@ -4134,9 +4138,8 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
                 // reader can change them without leaving the book.
                 if (_settingsTab == 2 && (_transcriptionOn || _useNarration)) ...[
                   section(l.readAlong),
-                  // E-ink always follows by sentence, and an EPUB's own
-                  // narration is timed by the sentence, so the choice is hidden.
-                  if (!PlayerSettings.einkMode && !_useNarration) ...[
+                  // E-ink always follows by sentence, so the choice is hidden.
+                  if (!PlayerSettings.einkMode) ...[
                     SizedBox(
                       width: double.infinity,
                       child: SegmentedButton<String>(
@@ -6309,15 +6312,14 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
     _narrationWentTo = null;
     _readAlongColor = LyricsService.instance.readAlongColor;
     _readAlongStyle = LyricsService.instance.readAlongStyle;
-    if (mounted) {
-      _stopSentenceAuto();
-      setState(() {
-        _readAlongOn = true;
-        _narrationReadAlong = true;
-        _readAlongBrowsing = false;
-      });
-      ReadAlongTime.instance.start(widget.itemId);
-    }
+    if (!mounted) return;
+    _stopSentenceAuto();
+    setState(() {
+      _readAlongOn = true;
+      _narrationReadAlong = true;
+      _readAlongBrowsing = false;
+    });
+    ReadAlongTime.instance.start(widget.itemId);
     ScreenWake.hold('reader', true);
     await LyricsService.instance.refreshRoute();
     _narrationLastPos = -1;
@@ -6325,6 +6327,22 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
     _readAlongTimer = Timer.periodic(
         const Duration(milliseconds: 150), (_) => _narrationTick());
     debugPrint('[ReadAlong] following the narration for ${widget.itemId}');
+  }
+
+  OverlayClip? _narrationSentenceClip;
+  ({double start, double end}) _narrationSentence = (start: 0, end: 0);
+
+  /// How much of the lit sentence has been read at book time [t], 0 to 1, for
+  /// following it word by word; -1 lights it whole.
+  double _narrationShare(MediaOverlay n, OverlayClip clip, double t) {
+    if (!_readAlongWordMode) return -1;
+    if (!identical(clip, _narrationSentenceClip)) {
+      _narrationSentenceClip = clip;
+      _narrationSentence = n.sentenceOf(clip);
+    }
+    final s = _narrationSentence;
+    if (s.end <= s.start) return -1;
+    return ((t - s.start) / (s.end - s.start)).clamp(0.0, 1.0);
   }
 
   Future<void> _narrationTick({bool force = false}) async {
@@ -6376,14 +6394,17 @@ class EbookReaderViewState extends State<EbookReaderView> with WidgetsBindingObs
         await wc.evaluateJavascript(
             source: 'window.__absorbMO && __absorbMO.setStyle(${jsonEncode(_readAlongStyle)})');
       }
-      var inkArgs = '';
+      var inkArgs = 'null, null, null';
       if (_readAlongStyle == 'ink') {
         final span = clip.end - clip.begin;
         final frac = span > 0 ? ((heard - n.startOf(clip)) / span).clamp(0.0, 1.0) : 1.0;
         final next = _clipAfter(n, clip);
-        inkArgs = ', ${frac.toStringAsFixed(3)}, ${jsonEncode(next?.textHref)}, ${jsonEncode(next?.fragment)}';
+        inkArgs = '${frac.toStringAsFixed(3)}, ${jsonEncode(next?.textHref)}, ${jsonEncode(next?.fragment)}';
       }
-      final show = 'window.__absorbMO ? __absorbMO.show(${jsonEncode(clip.textHref)}, ${jsonEncode(id)}$inkArgs) : ""';
+      // The same small lead transcribed read along gives its words.
+      final share = _narrationShare(n, clip, heard + 0.15 * player.speed);
+      final show = 'window.__absorbMO ? __absorbMO.show(${jsonEncode(clip.textHref)}, ${jsonEncode(id)}, '
+          '$inkArgs, ${share.toStringAsFixed(3)}) : ""';
       var where = await wc.evaluateJavascript(source: show);
       if (where == '' || where == null) {
         // A layout change remounts the page and its script goes with it.
